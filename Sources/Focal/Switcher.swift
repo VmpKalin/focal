@@ -239,7 +239,9 @@ struct SwitcherView: View {
                 Spacer()
             }
             Divider()
-            Text(tr("↩ open here   ⌘↩ open in place   ⌘W close   ⌘M minimize   esc", "↩ відкрити тут   ⌘↩ відкрити на своєму місці   ⌘W закрити   ⌘M згорнути   esc"))
+            Text(Prefs.bool(Prefs.Key.switcherBringsHere)
+                 ? tr("↩ bring here   ⌥↩ open in place   ⌘W close   ⌘M minimize   esc", "↩ перенести сюди   ⌥↩ відкрити на місці   ⌘W закрити   ⌘M згорнути   esc")
+                 : tr("↩ open in place   ⌥↩ bring here   ⌘W close   ⌘M minimize   esc", "↩ відкрити на місці   ⌥↩ перенести сюди   ⌘W закрити   ⌘M згорнути   esc"))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .padding(.vertical, 7)
         }
@@ -465,16 +467,29 @@ final class SwitcherController: NSObject, NSWindowDelegate {
         return nil
     }
 
+    /// Picks a window as if chosen in the switcher (`focal://pick`); `flip` stands in for holding ⌥.
+    func pick(windowID: CGWindowID, flip: Bool) {
+        model.reload()
+        guard let item = model.visible.first(where: { $0.windowID == windowID }) else { NSSound.beep(); return }
+        activate(item, flipPlacement: flip)
+    }
+
+    /// `flipPlacement` (⌘↩) or holding ⌥ while picking does the opposite of the
+    /// "bring to my display" setting, just this once.
     private func activate(_ item: SwitchItem, flipPlacement: Bool) {
         hide()
-        let bringHere = Prefs.bool(Prefs.Key.switcherBringsHere) != flipPlacement
+        let flip = flipPlacement || NSEvent.modifierFlags.contains(.option)
+        let bringHere = Prefs.bool(Prefs.Key.switcherBringsHere) != flip
         Task { @MainActor in
             switch item.kind {
             case .window(let w):
                 if bringHere || !w.isOnScreen {
                     await Actions.bringHere(w.element, pid: w.pid, moveToCurrentDisplay: bringHere)
                 } else {
+                    // Marked busy so auto-summon doesn't drag the window over anyway.
+                    Actions.beginBusy()
                     Actions.raise(w.element, pid: w.pid)
+                    Actions.endBusy()
                 }
             case .offSpace(let app):
                 await Actions.summon(app)

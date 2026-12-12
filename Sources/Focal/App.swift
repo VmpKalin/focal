@@ -113,6 +113,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "layout": Task { await layouts.restore(at: (Int(q.first { $0.name == "n" }?.value ?? "") ?? 0) - 1) }
             case "settings": showSettings()
             case "dump": dump()
+            case "pick":
+                if let id = q.first(where: { $0.name == "id" })?.value.flatMap(CGWindowID.init) {
+                    switcher.pick(windowID: id, flip: q.first { $0.name == "flip" }?.value == "1")
+                }
             case "render-docs":
                 if let dir = q.first(where: { $0.name == "dir" })?.value {
                     DocsRender.renderAll(to: URL(fileURLWithPath: dir))
@@ -244,6 +248,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         auto.state = Prefs.bool(Prefs.Key.autoSummon) ? .on : .off
         menu.addItem(auto)
+        let pickHere = item(tr("Bring picked windows to my display", "Переносити вибрані вікна на мій дисплей")) {
+            UserDefaults.standard.set(!Prefs.bool(Prefs.Key.switcherBringsHere), forKey: Prefs.Key.switcherBringsHere)
+        }
+        pickHere.state = Prefs.bool(Prefs.Key.switcherBringsHere) ? .on : .off
+        menu.addItem(pickHere)
         menu.addItem(item(tr("Settings…", "Налаштування…")) { [weak self] in self?.showSettings() })
         menu.addItem(.separator())
         menu.addItem(item(tr("Quit Focal", "Вийти з Focal")) { NSApp.terminate(nil) })

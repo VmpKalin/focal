@@ -20,38 +20,35 @@ struct SettingsView: View {
     @AppStorage(Prefs.Key.switcherStyle) private var switcherStyle = "list"
     @AppStorage(Prefs.Key.replaceCommandTab) private var replaceCommandTab = true
     @AppStorage(Prefs.Key.language) private var language = Language.system.rawValue
-    @State private var canRecord = Thumbnails.hasPermission
 
-    @State private var trusted = AX.isTrusted
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @State private var diag = MacSettings.read()
+    @StateObject private var live = SettingsLive()
     private let tick = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
         Form {
             Section(tr("Access", "Доступ")) {
                 HStack {
-                    Image(systemName: trusted ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(trusted ? .green : .orange)
+                    Image(systemName: live.trusted ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(live.trusted ? .green : .orange)
                     VStack(alignment: .leading) {
-                        Text(trusted ? tr("Accessibility access granted", "Доступ до Accessibility надано") : tr("Accessibility access needed", "Потрібен доступ до Accessibility"))
-                        if !trusted {
+                        Text(live.trusted ? tr("Accessibility access granted", "Доступ до Accessibility надано") : tr("Accessibility access needed", "Потрібен доступ до Accessibility"))
+                        if !live.trusted {
                             Text(tr("Without it Focal can't move or raise windows. Turn Focal on in the list and come back here.", "Без нього Focal не може рухати й піднімати вікна. Увімкни Focal у списку і повернись сюди."))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
-                    if !trusted {
+                    if !live.trusted {
                         Button(tr("Grant access…", "Надати доступ…")) {
                             AX.requestTrust()
                             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
                         }
                     }
                 }
-                Toggle(tr("Launch at login", "Запускати при вході в систему"), isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, on in
+                Toggle(tr("Launch at login", "Запускати при вході в систему"), isOn: $live.launchAtLogin)
+                    .onChange(of: live.launchAtLogin) { _, on in
                         do { try on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister() } catch { NSSound.beep() }
-                        launchAtLogin = SMAppService.mainApp.status == .enabled
+                        live.launchAtLogin = SMAppService.mainApp.status == .enabled
                     }
                 // Names stay in their own language so you can find yours whatever is selected.
                 Picker(tr("Language", "Мова"), selection: $language) {
@@ -94,13 +91,21 @@ struct SettingsView: View {
                 }
                 if switcherStyle == "grid" {
                     HStack {
-                        Image(systemName: canRecord ? "checkmark.seal.fill" : "eye.slash").foregroundStyle(canRecord ? .green : .orange)
-                        Text(canRecord ? tr("Previews show what's in each window right now", "Мініатюри показують, що зараз у вікні") : tr("Window contents need the Screen Recording permission (app icons without it)", "Для вмісту вікон потрібен дозвіл «Запис екрана» (без нього — іконки)"))
+                        Image(systemName: live.canRecord ? "checkmark.seal.fill" : "eye.slash").foregroundStyle(live.canRecord ? .green : .orange)
+                        Text(live.canRecord ? tr("Previews show what's in each window right now", "Мініатюри показують, що зараз у вікні") : tr("Window contents need the Screen Recording permission (app icons without it)", "Для вмісту вікон потрібен дозвіл «Запис екрана» (без нього — іконки)"))
                         Spacer()
-                        if !canRecord { Button(tr("Allow…", "Дозволити…")) { Thumbnails.requestPermission() } }
+                        if !live.canRecord { Button(tr("Allow…", "Дозволити…")) { Thumbnails.requestPermission() } }
                     }
                 }
-                Toggle(tr("↩ in the switcher moves the window to my display", "↩ у перемикачі переносить вікно на мій дисплей"), isOn: $switcherBringsHere)
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker(tr("When I pick a window", "Коли я вибираю вікно"), selection: $switcherBringsHere) {
+                        Text(tr("Bring it to my display", "Переносити на мій дисплей")).tag(true)
+                        Text(tr("Leave it where it is", "Лишати на своєму місці")).tag(false)
+                    }
+                    Text(tr("Hold ⌥ while picking (releasing ⌘, pressing ↩ or clicking) to do the opposite just this once.",
+                            "Тримай ⌥, коли вибираєш (відпускаєш ⌘, тиснеш ↩ або клікаєш), щоб цього разу зробити навпаки."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle(tr("Remember sets of windows I look at together", "Запам'ятовувати набори вікон, які я переглядаю разом"), isOn: $trackContexts)
                 HStack {
                     Text(tr("Remember a set after", "Набір запам'ятовується через"))
@@ -164,28 +169,28 @@ struct SettingsView: View {
             }
 
             Section {
-                DiagRow(ok: !diag.rearrangeSpaces,
+                DiagRow(ok: !live.diag.rearrangeSpaces,
                         title: tr("Automatically rearrange Spaces", "Автоматично переставляти робочі столи (Spaces)"),
-                        value: diag.rearrangeSpaces ? tr("on", "увімкнено") : tr("off", "вимкнено"),
+                        value: live.diag.rearrangeSpaces ? tr("on", "увімкнено") : tr("off", "вимкнено"),
                         advice: tr("macOS reorders Spaces by recent use, which makes windows seem to wander. Better off.", "macOS сам міняє порядок Spaces за останнім використанням — через це вікна «губляться». Краще вимкнути."),
-                        fixTitle: diag.rearrangeSpaces ? tr("Turn off", "Вимкнути") : nil) {
-                    MacSettings.disableSpaceRearranging { diag = MacSettings.read() }
+                        fixTitle: live.diag.rearrangeSpaces ? tr("Turn off", "Вимкнути") : nil) {
+                    MacSettings.disableSpaceRearranging { live.diag = MacSettings.read() }
                 }
                 DiagRow(ok: true,
                         title: tr("When switching to an app, switch to a Space with its windows", "При перемиканні на застосунок переходити на Space з його вікнами"),
-                        value: diag.switchToSpaceWithWindows ? tr("on", "увімкнено") : tr("off", "вимкнено"),
-                        advice: diag.switchToSpaceWithWindows
+                        value: live.diag.switchToSpaceWithWindows ? tr("on", "увімкнено") : tr("off", "вимкнено"),
+                        advice: live.diag.switchToSpaceWithWindows
                             ? tr("macOS will jump you to another desktop. If you want windows to always come to you, turn this off and Focal brings the window over.", "macOS перекине тебе на інший робочий стіл. Якщо хочеш, щоб вікна завжди приходили до тебе, вимкни це — Focal сам притягне вікно.")
                             : tr("You stay where you are and Focal brings the window here.", "Ти лишаєшся на місці, а Focal притягує вікно сюди."),
                         fixTitle: nil) {}
-                DiagRow(ok: !diag.stageManager,
+                DiagRow(ok: !live.diag.stageManager,
                         title: "Stage Manager",
-                        value: diag.stageManager ? tr("on", "увімкнено") : tr("off", "вимкнено"),
+                        value: live.diag.stageManager ? tr("on", "увімкнено") : tr("off", "вимкнено"),
                         advice: tr("Stage Manager groups and hides windows on its own, which clashes with Focal's sets.", "Stage Manager сам групує і ховає вікна, що конфліктує з наборами Focal."),
                         fixTitle: nil) {}
                 DiagRow(ok: true,
                         title: tr("Displays have separate Spaces", "Окремі Spaces для кожного дисплея"),
-                        value: diag.separateSpaces ? tr("yes", "так") : tr("no", "ні"),
+                        value: live.diag.separateSpaces ? tr("yes", "так") : tr("no", "ні"),
                         advice: tr("Focal works either way; the window moves to the display under the cursor.", "Focal працює в обох режимах; вікно переїжджає на дисплей під курсором."),
                         fixTitle: nil) {}
                 Button(tr("Open Desktop & Dock settings", "Відкрити «Робочий стіл і Dock»")) {
@@ -198,9 +203,9 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 600, height: 760)
         .onReceive(tick) { _ in
-            trusted = AX.isTrusted
-            canRecord = Thumbnails.hasPermission
-            diag = MacSettings.read()
+            live.trusted = AX.isTrusted
+            live.canRecord = Thumbnails.hasPermission
+            live.diag = MacSettings.read()
         }
     }
 }
@@ -240,21 +245,21 @@ private struct LayoutRow: View {
     let layout: Layout
     let index: Int
     @ObservedObject var store: LayoutStore
-    @State private var name = ""
+    @StateObject private var name = TextDraft()
 
     var body: some View {
         HStack {
             Text(index < 9 ? "⌃⌥\(index + 1)" : "").font(.system(.caption, design: .monospaced)).frame(width: 34)
             VStack(alignment: .leading) {
-                TextField(tr("Name", "Назва"), text: $name).textFieldStyle(.plain)
-                    .onSubmit { store.rename(layout, to: name) }
+                TextField(tr("Name", "Назва"), text: $name.text).textFieldStyle(.plain)
+                    .onSubmit { store.rename(layout, to: name.text) }
                 Text(layout.windows.map(\.appName).joined(separator: " + ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Button(tr("Open", "Відкрити")) { Task { await store.restore(layout) } }
             Button(role: .destructive) { store.delete(layout) } label: { Image(systemName: "trash") }
                 .buttonStyle(.borderless)
         }
-        .onAppear { name = layout.name }
+        .onAppear { name.text = layout.name }
     }
 }
 
@@ -298,4 +303,18 @@ enum MacSettings {
         try? p.run()
         p.waitUntilExit()
     }
+}
+
+/// Values the settings window polls. An ObservableObject rather than @State, which on the
+/// macOS 27 SDK is a macro whose plugin ships only with Xcode, not the Command Line Tools.
+@MainActor
+final class SettingsLive: ObservableObject {
+    @Published var trusted = AX.isTrusted
+    @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @Published var diag = MacSettings.read()
+    @Published var canRecord = Thumbnails.hasPermission
+}
+
+final class TextDraft: ObservableObject {
+    @Published var text = ""
 }

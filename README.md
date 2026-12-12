@@ -55,7 +55,8 @@ App Exposé, the Dock menu and the Accessibility API only report windows on the 
 - Replaces the system ⌘Tab: hold ⌘, press Tab / ⇧Tab, release ⌘ to open. A quick ⌘Tab goes back to the previous window. Can be turned off.
 - Lists windows in most-recently-used order, including full-screen windows, other desktops, minimized windows and menu bar apps that have windows (Docker Desktop and friends).
 - Two styles: live window previews (ScreenCaptureKit) or a compact list. Badges show full screen, other desktop, other display or minimized.
-- Fuzzy search by window title, tab or document name and app name (including the name Finder shows, so "vs code" finds Visual Studio Code). Apps that aren't running show up too and launch on ↩. ↩ brings the window to your display, ⌘↩ opens it where it is, ⌘W closes, ⌘M minimizes.
+- Fuzzy search by window title, tab or document name and app name (including the name Finder shows, so "vs code" finds Visual Studio Code). Apps that aren't running show up too and launch on ↩. ⌘W closes, ⌘M minimizes.
+- You choose what picking a window does: bring it to your display, or leave it where it is (Settings → "When I pick a window", or the menu bar menu). Hold ⌥ while picking (releasing ⌘, pressing ↩ or clicking) to do the opposite just this once.
 - Also lists recent window sets, saved layouts and running apps without windows.
 
 **Window sets: back and forward**
@@ -84,7 +85,7 @@ App Exposé, the Dock menu and the Accessibility API only report windows on the 
 | ⌃⌥↩ · ⌃⌥⌫ · ⌃⌥F · ⌃⌥C | Fill · previous size · full screen · center |
 | ⌃⌥S · ⌃⌥1…9 | Save the current set · restore a saved set |
 
-Inside the switcher: ↑ ↓ (and ← → in the grid) move, ↩ opens here, ⌘↩ opens in place, ⌘W closes, ⌘M minimizes, esc closes.
+Inside the switcher: ↑ ↓ (and ← → in the grid) move, ↩ opens the window (brought to your display or left in place, per the setting), ⌥↩ does the opposite, ⌘W closes, ⌘M minimizes, esc closes.
 
 ## Build and install
 
