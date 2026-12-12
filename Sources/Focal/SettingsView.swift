@@ -20,6 +20,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.Key.switcherStyle) private var switcherStyle = "list"
     @AppStorage(Prefs.Key.replaceCommandTab) private var replaceCommandTab = true
     @AppStorage(Prefs.Key.language) private var language = Language.system.rawValue
+    @AppStorage(Prefs.Key.switcherAllDesktops) private var switcherAllDesktops = false
 
     @StateObject private var live = SettingsLive()
     private let tick = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
@@ -96,6 +97,15 @@ struct SettingsView: View {
                         Spacer()
                         if !live.canRecord { Button(tr("Allow…", "Дозволити…")) { Thumbnails.requestPermission() } }
                     }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker(tr("The switcher opens on", "Перемикач відкривається на"), selection: $switcherAllDesktops) {
+                        Text(tr("This desktop", "Цьому столі")).tag(false)
+                        Text(tr("All desktops", "Усіх столах")).tag(true)
+                    }
+                    Text(tr("Switch desktops inside it with ⌘← / ⌘→ or by clicking a desktop at the top. Typing searches every desktop.",
+                            "Між столами — ⌘← / ⌘→ або клік по столу вгорі. Пошук іде по всіх столах."))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Picker(tr("When I pick a window", "Коли я вибираю вікно"), selection: $switcherBringsHere) {

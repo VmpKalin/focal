@@ -56,6 +56,8 @@ App Exposé, the Dock menu and the Accessibility API only report windows on the 
 - Lists windows in most-recently-used order, including full-screen windows, other desktops, minimized windows and menu bar apps that have windows (Docker Desktop and friends).
 - Two styles: live window previews (ScreenCaptureKit) or a compact list. Badges show full screen, other desktop, other display or minimized.
 - Fuzzy search by window title, tab or document name and app name (including the name Finder shows, so "vs code" finds Visual Studio Code). Apps that aren't running show up too and launch on ↩. ⌘W closes, ⌘M minimizes.
+- Opens on the desktop you are on; a row of chips at the top switches to **All desktops** or any single desktop (Desktop 1, Desktop 2, full-screen apps), also with ⌘← / ⌘→ while holding ⌘. Typing searches every desktop. Settings → "The switcher opens on" makes All desktops the default.
+- Windows on other desktops are found through the WindowServer, so even windows that apps (Electron ones especially) hide from Accessibility are listed, labelled with their desktop. Picking one switches to that desktop (Focal presses the system's ⌃← / ⌃→ for you) and brings the window forward. Hidden helper windows that sit on a desktop without being shown are left out.
 - You choose what picking a window does: bring it to your display, or leave it where it is (Settings → "When I pick a window", or the menu bar menu). Hold ⌥ while picking (releasing ⌘, pressing ↩ or clicking) to do the opposite just this once.
 - Also lists recent window sets, saved layouts and running apps without windows.
 
@@ -85,7 +87,7 @@ App Exposé, the Dock menu and the Accessibility API only report windows on the 
 | ⌃⌥↩ · ⌃⌥⌫ · ⌃⌥F · ⌃⌥C | Fill · previous size · full screen · center |
 | ⌃⌥S · ⌃⌥1…9 | Save the current set · restore a saved set |
 
-Inside the switcher: ↑ ↓ (and ← → in the grid) move, ↩ opens the window (brought to your display or left in place, per the setting), ⌥↩ does the opposite, ⌘W closes, ⌘M minimizes, esc closes.
+Inside the switcher: ↑ ↓ (and ← → in the grid) move, ⌘← ⌘→ switch desktops, ↩ opens the window (brought to your display or left in place, per the setting), ⌥↩ does the opposite, ⌘W closes, ⌘M minimizes, esc closes.
 
 ## Build and install
 
@@ -151,5 +153,6 @@ scripts/                          build, icon and promo generators
 ## Limitations
 
 - macOS has no public API to move a window between Spaces, so Focal minimizes and restores it, which shows a short animation.
+- Switching to another desktop uses the "Move left/right a space" shortcuts (⌃← / ⌃→, on by default in System Settings → Keyboard → Shortcuts → Mission Control). If you turned them off, picking a window on another desktop only brings its app forward.
 - Full-screen windows cannot be moved; Focal switches to their Space instead.
 - Taking over ⌘Tab uses a private CoreGraphics call. Focal gives ⌘Tab back when it quits; after a crash it comes back on the next launch or log-in.

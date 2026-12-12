@@ -6,6 +6,8 @@ struct CGWin {
     let pid: pid_t
     let frame: CGRect
     let isOnScreen: Bool
+    /// Window title; the WindowServer only reveals it with the Screen Recording permission.
+    var name: String? = nil
 }
 
 /// A window snapshot that can be persisted (contexts, layouts).
@@ -28,7 +30,11 @@ struct WindowItem {
     let isMinimized: Bool
     let isOnScreen: Bool
     let isFullScreen: Bool
-    let element: AXUIElement
+    /// nil for a window on another Space that Accessibility can't see (Electron apps do this);
+    /// such a window is switched to by its id instead (Spaces.focus).
+    let element: AXUIElement?
+    /// The desktop the window is on; nil when minimized or unknown.
+    var spaceID: UInt64? = nil
 }
 
 enum Windows {
@@ -66,7 +72,8 @@ enum Windows {
                   let b = d[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: b as CFDictionary),
                   frame.width >= 120, frame.height >= 80 else { return nil }
-            return CGWin(id: id, pid: pid, frame: frame, isOnScreen: d[kCGWindowIsOnscreen as String] as? Bool ?? false)
+            return CGWin(id: id, pid: pid, frame: frame, isOnScreen: d[kCGWindowIsOnscreen as String] as? Bool ?? false,
+                         name: d[kCGWindowName as String] as? String)
         }
     }
 
@@ -126,6 +133,25 @@ enum Windows {
                     isOnScreen: zOrder[id] != nil, isFullScreen: AX.bool(el, "AXFullScreen") ?? false, element: el))
             }
         }
+        // Windows on other desktops that Accessibility never reported: the WindowServer still knows
+        // them and their desktop. A window with no desktop is minimized or a hidden helper, so skip it.
+        let spaceOf = Spaces.spaceIDs(for: bigByPID.values.flatMap { $0.map(\.id) })
+        let currentSpaces = Set(Spaces.all().filter(\.isCurrent).map(\.id))
+        let listed = Set(items.map(\.id))
+        let apps = Dictionary(windowOwningApps(bigByPID).map { ($0.processIdentifier, $0) }, uniquingKeysWith: { a, _ in a })
+        for (pid, wins) in bigByPID {
+            guard let app = apps[pid] else { continue }
+            for w in wins where !listed.contains(w.id) {
+                // No desktop: minimized or a hidden helper. On a desktop that's showing but not drawn:
+                // hidden (a closed-but-kept settings window, for example).
+                guard let sp = spaceOf[w.id], !(currentSpaces.contains(sp) && !w.isOnScreen), Spaces.isShown(w.id) else { continue }
+                let title = w.name ?? ""
+                items.append(WindowItem(id: w.id, pid: pid, app: app, title: title.isEmpty ? (app.localizedName ?? "") : title,
+                                        frame: w.frame, isMinimized: false, isOnScreen: w.isOnScreen,
+                                        isFullScreen: false, element: nil))
+            }
+        }
+        items = items.map { var i = $0; i.spaceID = spaceOf[i.id]; return i }
         OffSpaceWindows.shared.forget(exceptRunning: Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier)))
         // Most recently focused first (like ⌘Tab); windows Focal has not seen focused yet follow
         // in screen stacking order, minimized ones last.

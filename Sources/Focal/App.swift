@@ -129,10 +129,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "focus":
                 if let id = q.first(where: { $0.name == "id" })?.value.flatMap(CGWindowID.init),
                    let w = Windows.items().first(where: { $0.id == id }) {
-                    Task { await Actions.bringHere(w.element, pid: w.pid, moveToCurrentDisplay: false) }
+                    Task {
+                        if let el = w.element { await Actions.bringHere(el, pid: w.pid, moveToCurrentDisplay: false) }
+                        else { await Actions.focusByID(w.id, pid: w.pid) }
+                    }
                 }
             default: NSSound.beep()
             }
+        }
+    }
+
+    /// What the switcher lists under each desktop chip.
+    private func switcherScopesForDump() -> [[String: Any]] {
+        let m = switcher.model
+        m.reload()
+        let chips = m.chips
+        defer { m.reload() }
+        return chips.map { chip in
+            m.setScope(chip.scope)
+            return ["chip": chip.title, "count": chip.count, "current": chip.isCurrent,
+                    "shows": m.visible.compactMap { $0.windowID == nil ? nil : "\($0.subtitle): \($0.title.prefix(30)) \($0.badges)" }]
         }
     }
 
@@ -145,9 +161,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "windows": Windows.items().map { w in
                 ["id": w.id, "app": w.app.localizedName ?? "", "title": w.title, "minimized": w.isMinimized,
                  "onScreen": w.isOnScreen, "screen": Screens.screen(for: w.frame)?.localizedName ?? "none",
-                 "frame": [w.frame.minX, w.frame.minY, w.frame.width, w.frame.height]] as [String: Any]
+                 "frame": [w.frame.minX, w.frame.minY, w.frame.width, w.frame.height],
+                 "space": w.spaceID ?? 0, "ax": w.element != nil] as [String: Any]
             },
             "visible": Windows.visibleWindowIDs().map(\.id),
+            "focusTrace": Spaces.lastFocusTrace,
+            "switcherScopes": switcherScopesForDump(),
+            "spaces": Spaces.all().map { ["id": $0.id, "number": $0.number, "current": $0.isCurrent, "fullScreen": $0.isFullScreen] as [String: Any] },
             "navIndex": contexts.navIndex ?? -1,
             "contexts": contexts.history.map { ["label": $0.label, "ids": $0.windows.map(\.windowID)] as [String: Any] },
             "layouts": layouts.layouts.map(\.name),

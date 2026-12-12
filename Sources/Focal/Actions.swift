@@ -104,6 +104,25 @@ enum Actions {
         raise(el, pid: pid)
     }
 
+    /// Goes to a window where it is, switching to its desktop. Works for windows Accessibility can't
+    /// see (other desktops, Electron apps) because the WindowServer focuses it by id.
+    static func focusByID(_ id: CGWindowID, pid: pid_t) async {
+        beginBusy(); defer { endBusy(after: 1200) }
+        // Bringing the app forward doesn't change desktops when it also has a window on this one,
+        // so step to the window's desktop first.
+        if let space = Spaces.spaceIDs(for: [id])[id], Spaces.all().first(where: { $0.id == space })?.isCurrent == false {
+            _ = await Spaces.switchTo(space)
+            await sleep(150)
+        }
+        if !Spaces.focus(windowID: id, pid: pid) { activate(pid) }
+        // Once its desktop is showing, Accessibility usually sees the window: raise it properly too.
+        await sleep(450)
+        if let el = AX.windows(pid).first(where: { AX.windowID($0) == id }) {
+            AX.set(el, kAXMainAttribute, kCFBooleanTrue)
+            AX.perform(el, kAXRaiseAction)
+        }
+    }
+
     /// Hotkey "summon": take the frontmost app's window and put it in front of me.
     static func summonFrontmost() async {
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != Windows.ownPID else { return }

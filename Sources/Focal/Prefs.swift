@@ -18,6 +18,7 @@ enum Prefs {
         static let switcherStyle = "switcherStyle"
         static let replaceCommandTab = "replaceCommandTab"
         static let language = "language"
+        static let switcherAllDesktops = "switcherAllDesktops"
     }
 
     static func registerDefaults() {
@@ -34,10 +35,13 @@ enum Prefs {
             Key.switcherStyle: "list",
             Key.replaceCommandTab: true,
             Key.language: "system",
+            Key.switcherAllDesktops: false,
         ])
     }
 
     static func bool(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
+    /// The switcher opens on every desktop instead of just the ones on screen.
+    static var switcherShowsAllDesktops: Bool { bool(Key.switcherAllDesktops) }
     static var contextDwell: Double { max(0.5, UserDefaults.standard.double(forKey: Key.contextDwell)) }
 
     static var ignoredBundleIDs: Set<String> {

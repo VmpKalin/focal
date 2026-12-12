@@ -43,6 +43,22 @@ enum SwitcherStyle: String {
     static let gridColumns = 4
 }
 
+/// Which desktops the switcher shows.
+enum SwitcherScope: Hashable {
+    /// The desktops on screen right now (one per display), plus minimized windows.
+    case here
+    case all
+    case space(UInt64)
+}
+
+struct ScopeChip: Identifiable {
+    let scope: SwitcherScope
+    let title: String
+    let count: Int
+    let isCurrent: Bool
+    var id: SwitcherScope { scope }
+}
+
 @MainActor
 final class SwitcherModel: ObservableObject {
     @Published var query = "" { didSet { refilter() } }
@@ -51,7 +67,10 @@ final class SwitcherModel: ObservableObject {
     @Published var focusToken = UUID()
     @Published private(set) var style = SwitcherStyle.current
     @Published private(set) var isDemo = false
+    @Published private(set) var scope = SwitcherScope.here
+    @Published private(set) var chips: [ScopeChip] = []
     let thumbnails = Thumbnails()
+    private var currentSpaces: Set<UInt64> = []
 
     private var all: [SwitchItem] = []
     /// Apps that aren't running; offered only while searching, like Spotlight.
@@ -67,12 +86,24 @@ final class SwitcherModel: ObservableObject {
     func reload() {
         query = ""
         style = SwitcherStyle.current
+        scope = Prefs.switcherShowsAllDesktops ? .all : .here
         let here = Screens.current
         let windows = Windows.items()
+        let spaces = Spaces.all()
+        currentSpaces = Set(spaces.filter(\.isCurrent).map(\.id))
+        // A full-screen Space is named after the app filling it.
+        var fullScreenApp: [UInt64: String] = [:]
+        for w in windows { if let sp = w.spaceID, fullScreenApp[sp] == nil { fullScreenApp[sp] = w.app.localizedName } }
+        func spaceName(_ id: UInt64) -> String? {
+            spaces.first { $0.id == id }.map { Spaces.name(of: $0, in: spaces, fullScreenApp: fullScreenApp[id]) }
+        }
+        let fullScreenSpaces = Set(spaces.filter(\.isFullScreen).map(\.id))
         var items: [SwitchItem] = windows.map { w in
             var badges: [String] = []
-            if w.isFullScreen { badges.append(tr("full screen", "повний екран")) }
+            let onOtherDesktop = w.spaceID.map { !currentSpaces.contains($0) } ?? false
+            if w.isFullScreen || w.spaceID.map(fullScreenSpaces.contains) == true { badges.append(tr("full screen", "повний екран")) }
             if w.isMinimized { badges.append(tr("minimized", "згорнуте")) }
+            else if onOtherDesktop, let sp = w.spaceID, let name = spaceName(sp), !fullScreenSpaces.contains(sp) { badges.append(name) }
             else if !w.isOnScreen { badges.append(w.isFullScreen ? tr("own Space", "окремий Space") : tr("other desktop", "інший робочий стіл")) }
             else if let s = Screens.screen(for: w.frame), s !== here { badges.append(s.localizedName) }
             else if Screens.screen(for: w.frame) == nil { badges.append(tr("off-screen", "за межами екрана")) }
@@ -107,6 +138,14 @@ final class SwitcherModel: ObservableObject {
             thumbnails.load(windows.map(\.id))
         }
         all = items
+        // One chip per desktop that has windows, in Mission Control order.
+        let counts = Dictionary(grouping: windows.compactMap(\.spaceID), by: { $0 }).mapValues(\.count)
+        let hereCount = windows.filter { $0.spaceID.map(currentSpaces.contains) ?? true }.count
+        chips = [ScopeChip(scope: .here, title: tr("This desktop", "Цей стіл"), count: hereCount, isCurrent: false),
+                 ScopeChip(scope: .all, title: tr("All desktops", "Усі столи"), count: windows.count, isCurrent: false)]
+            + spaces.filter { counts[$0.id] != nil }.map {
+                ScopeChip(scope: .space($0.id), title: spaceName($0.id) ?? "?", count: counts[$0.id] ?? 0, isCurrent: $0.isCurrent)
+            }
         refilter()
         // Like ⌘Tab: the first row is what you are looking at, so start on the second one.
         if let first = visible.first, case .window(let w) = first.kind,
@@ -116,8 +155,38 @@ final class SwitcherModel: ObservableObject {
         focusToken = UUID()
     }
 
+    /// Any window Focal knows, whatever desktop the switcher is showing.
+    func item(windowID: CGWindowID) -> SwitchItem? { all.first { $0.windowID == windowID } }
+
+    func setScope(_ s: SwitcherScope) {
+        scope = s
+        refilter()
+    }
+
+    /// ⌘← / ⌘→ step through the chips.
+    func cycleScope(_ delta: Int) {
+        guard !chips.isEmpty else { return }
+        let i = chips.firstIndex { $0.scope == scope } ?? 0
+        setScope(chips[(i + delta + chips.count) % chips.count].scope)
+    }
+
+    private func inScope(_ item: SwitchItem, searching: Bool) -> Bool {
+        guard case .window(let w) = item.kind else {
+            // Sets, layouts and apps without windows belong to no desktop.
+            if case .space = scope { return false }
+            return true
+        }
+        switch scope {
+        case .all: return true
+        // Searching from "this desktop" looks everywhere: the point is to find a window that's elsewhere.
+        case .here: return searching || (w.spaceID.map(currentSpaces.contains) ?? true)
+        case .space(let id): return w.spaceID == id
+        }
+    }
+
     private func refilter() {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let all = self.all.filter { inScope($0, searching: !q.isEmpty) }
         if q.isEmpty {
             visible = all
         } else {
@@ -196,6 +265,9 @@ struct SwitcherView: View {
                     .focused($fieldFocused)
             }
             .padding(.horizontal, 16).padding(.vertical, 14)
+            if model.chips.count > 3 {
+                ScopeBar(model: model).padding(.horizontal, 12).padding(.bottom, 10)
+            }
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
@@ -240,8 +312,8 @@ struct SwitcherView: View {
             }
             Divider()
             Text(Prefs.bool(Prefs.Key.switcherBringsHere)
-                 ? tr("↩ bring here   ⌥↩ open in place   ⌘W close   ⌘M minimize   esc", "↩ перенести сюди   ⌥↩ відкрити на місці   ⌘W закрити   ⌘M згорнути   esc")
-                 : tr("↩ open in place   ⌥↩ bring here   ⌘W close   ⌘M minimize   esc", "↩ відкрити на місці   ⌥↩ перенести сюди   ⌘W закрити   ⌘M згорнути   esc"))
+                 ? tr("↩ bring here   ⌥↩ open in place   ⌘← ⌘→ desktops   ⌘W close   esc", "↩ перенести сюди   ⌥↩ відкрити на місці   ⌘← ⌘→ столи   ⌘W закрити   esc")
+                 : tr("↩ open in place   ⌥↩ bring here   ⌘← ⌘→ desktops   ⌘W close   esc", "↩ відкрити на місці   ⌥↩ перенести сюди   ⌘← ⌘→ столи   ⌘W закрити   esc"))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .padding(.vertical, 7)
         }
@@ -251,6 +323,31 @@ struct SwitcherView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.12)))
         .onChange(of: model.focusToken) { _, _ in fieldFocused = true }
         .onAppear { fieldFocused = true }
+    }
+
+    /// Desktop chips: This desktop · All desktops · Desktop 1 · Desktop 2 …
+    struct ScopeBar: View {
+        @ObservedObject var model: SwitcherModel
+
+        var body: some View {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(model.chips) { chip in
+                        let on = chip.scope == model.scope
+                        HStack(spacing: 5) {
+                            if chip.isCurrent { Circle().fill(on ? Color.white : Color.accentColor).frame(width: 6, height: 6) }
+                            Text(chip.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            Text("\(chip.count)").font(.system(size: 11)).opacity(0.7)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .foregroundStyle(on ? .white : .primary)
+                        .background(Capsule().fill(on ? Color.accentColor : Color.secondary.opacity(0.15)))
+                        .contentShape(Capsule())
+                        .onTapGesture { model.setScope(chip.scope) }
+                    }
+                }
+            }
+        }
     }
 
     /// A grid card: live preview of the window (or the app icon), title and badges.
@@ -455,6 +552,8 @@ final class SwitcherController: NSObject, NSWindowDelegate {
         switch Int(e.keyCode) {
         case 125: model.move(model.style == .grid ? SwitcherStyle.gridColumns : 1)   // ↓
         case 126: model.move(model.style == .grid ? -SwitcherStyle.gridColumns : -1) // ↑
+        case 123 where cmd: model.cycleScope(-1)                // ⌘← previous desktop
+        case 124 where cmd: model.cycleScope(1)                 // ⌘→ next desktop
         case 123 where model.style == .grid: model.move(-1)     // ←
         case 124 where model.style == .grid: model.move(1)      // →
         case 48: model.move(e.modifierFlags.contains(.shift) ? -1 : 1) // tab
@@ -470,7 +569,7 @@ final class SwitcherController: NSObject, NSWindowDelegate {
     /// Picks a window as if chosen in the switcher (`focal://pick`); `flip` stands in for holding ⌥.
     func pick(windowID: CGWindowID, flip: Bool) {
         model.reload()
-        guard let item = model.visible.first(where: { $0.windowID == windowID }) else { NSSound.beep(); return }
+        guard let item = model.item(windowID: windowID) else { NSSound.beep(); return }
         activate(item, flipPlacement: flip)
     }
 
@@ -483,13 +582,16 @@ final class SwitcherController: NSObject, NSWindowDelegate {
         Task { @MainActor in
             switch item.kind {
             case .window(let w):
-                if bringHere || !w.isOnScreen {
-                    await Actions.bringHere(w.element, pid: w.pid, moveToCurrentDisplay: bringHere)
-                } else {
+                if bringHere, let el = w.element {
+                    await Actions.bringHere(el, pid: w.pid, moveToCurrentDisplay: true)
+                } else if let el = w.element, w.isOnScreen || w.isMinimized {
                     // Marked busy so auto-summon doesn't drag the window over anyway.
                     Actions.beginBusy()
-                    Actions.raise(w.element, pid: w.pid)
+                    Actions.raise(el, pid: w.pid)
                     Actions.endBusy()
+                } else {
+                    // On another desktop (or invisible to Accessibility): go to it there.
+                    await Actions.focusByID(w.id, pid: w.pid)
                 }
             case .offSpace(let app):
                 await Actions.summon(app)
@@ -507,13 +609,15 @@ final class SwitcherController: NSObject, NSWindowDelegate {
 
     private func closeSelected() {
         guard let s = model.selected, case .window(let w) = s.kind else { NSSound.beep(); return }
-        if let btn = AX.element(w.element, kAXCloseButtonAttribute) { AX.perform(btn, kAXPressAction) }
+        guard let el = w.element else { NSSound.beep(); return }
+        if let btn = AX.element(el, kAXCloseButtonAttribute) { AX.perform(btn, kAXPressAction) }
         refreshSoon()
     }
 
     private func minimizeSelected() {
         guard let s = model.selected, case .window(let w) = s.kind else { NSSound.beep(); return }
-        AX.set(w.element, kAXMinimizedAttribute, kCFBooleanTrue)
+        guard let el = w.element else { NSSound.beep(); return }
+        AX.set(el, kAXMinimizedAttribute, kCFBooleanTrue)
         refreshSoon()
     }
 
