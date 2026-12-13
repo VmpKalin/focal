@@ -83,22 +83,40 @@ final class SwitcherModel: ObservableObject {
         self.layouts = layouts
     }
 
+    /// Opening the switcher: a fresh start (no search, default desktop) from the cached windows,
+    /// shown at once, while the cache collects again in the background.
     func reload() {
         query = ""
         style = SwitcherStyle.current
         scope = Prefs.switcherShowsAllDesktops ? .all : .here
-        let here = Screens.current
-        let windows = Windows.items()
-        let spaces = Spaces.all()
+        rebuild(keepSelection: false)
+        // Like ⌘Tab: the first row is what you are looking at, so start on the second one.
+        selection = 0
+        let frontPID = Perf.time("reload.frontmost") { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        if let first = visible.first, case .window(let w) = first.kind, w.pid == frontPID, visible.count > 1 {
+            selection = 1
+        }
+        Perf.time("reload.focusToken") { focusToken = UUID() }
+        WindowCache.shared.refresh()
+    }
+
+    /// Rebuilds the list from the cached windows, keeping the search, the desktop and, when asked,
+    /// the selected row (used when a fresh window list arrives while the switcher is open).
+    func rebuild(keepSelection: Bool, loadThumbnails: Bool = true) {
+        let keep = keepSelection ? selected?.id : nil
+        let here = Perf.time("rebuild.screensCurrent") { Screens.current }
+        let windows = Perf.time("reload.cachedItems") { WindowCache.shared.items }
+        let list = WindowCache.shared.list
+        let spaces = Perf.time("reload.spacesAll") { Spaces.all() }
         currentSpaces = Set(spaces.filter(\.isCurrent).map(\.id))
         // A full-screen Space is named after the app filling it.
         var fullScreenApp: [UInt64: String] = [:]
-        for w in windows { if let sp = w.spaceID, fullScreenApp[sp] == nil { fullScreenApp[sp] = w.app.localizedName } }
+        for w in windows { if let sp = w.spaceID, fullScreenApp[sp] == nil { fullScreenApp[sp] = w.info?.name } }
         func spaceName(_ id: UInt64) -> String? {
             spaces.first { $0.id == id }.map { Spaces.name(of: $0, in: spaces, fullScreenApp: fullScreenApp[id]) }
         }
         let fullScreenSpaces = Set(spaces.filter(\.isFullScreen).map(\.id))
-        var items: [SwitchItem] = windows.map { w in
+        var items: [SwitchItem] = Perf.time("rebuild.windowRows") { windows.map { w in
             var badges: [String] = []
             let onOtherDesktop = w.spaceID.map { !currentSpaces.contains($0) } ?? false
             if w.isFullScreen || w.spaceID.map(fullScreenSpaces.contains) == true { badges.append(tr("full screen", "повний екран")) }
@@ -108,12 +126,11 @@ final class SwitcherModel: ObservableObject {
             else if let s = Screens.screen(for: w.frame), s !== here { badges.append(s.localizedName) }
             else if Screens.screen(for: w.frame) == nil { badges.append(tr("off-screen", "за межами екрана")) }
             return SwitchItem(id: "w\(w.id)", kind: .window(w), title: w.title,
-                              subtitle: w.app.localizedName ?? "", icon: w.app.icon, symbol: nil, badges: badges,
-                              keywords: InstalledApps.fileName(w.app))
-        }
+                              subtitle: w.info?.name ?? "", icon: w.info?.icon, symbol: nil, badges: badges,
+                              keywords: w.info?.fileName ?? "")
+        } }
 
-        contexts.prune()
-        let now = Windows.visibleWindowIDs().signature
+        let now = Perf.time("reload.visibleWindows") { Windows.visibleWindowIDs().signature }
         for ctx in contexts.history.filter({ !$0.signature.isSubset(of: now) }).prefix(6) {
             items.append(SwitchItem(id: "c\(ctx.id)", kind: .context(ctx), title: ctx.label, subtitle: ctx.detail,
                                     icon: nil, symbol: "clock.arrow.circlepath", badges: [tr("previous set", "попередній набір")]))
@@ -123,36 +140,31 @@ final class SwitcherModel: ObservableObject {
                                     subtitle: layout.windows.map(\.appName).joined(separator: " + "),
                                     icon: nil, symbol: "square.grid.2x2", badges: i < 9 ? ["⌃⌥\(i + 1)"] : []))
         }
-        // Windows.items() already includes other Spaces, so apps left here really have no windows.
-        let withWindows = Set(windows.map(\.pid))
-        for app in Windows.regularApps() where !withWindows.contains(app.processIdentifier) {
-            items.append(SwitchItem(id: "a\(app.processIdentifier)", kind: .noWindows(app),
-                                    title: app.localizedName ?? "?", subtitle: tr("no open windows", "немає відкритих вікон"),
-                                    icon: app.icon, symbol: nil, badges: [tr("new window", "нове вікно")],
-                                    keywords: InstalledApps.fileName(app)))
+        // The cache already looked at every desktop, so these apps really have no windows.
+        for info in list.windowlessApps {
+            items.append(SwitchItem(id: "a\(info.app.processIdentifier)", kind: .noWindows(info.app),
+                                    title: info.name, subtitle: tr("no open windows", "немає відкритих вікон"),
+                                    icon: info.icon, symbol: nil, badges: [tr("new window", "нове вікно")],
+                                    keywords: info.fileName))
         }
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL })
-        installed = InstalledApps.all().filter { !running.contains($0.url) }
-        if style == .grid {
+        let running = list.runningBundleURLs
+        installed = Perf.time("reload.installedApps") { InstalledApps.all().filter { !running.contains($0.url) } }
+        if style == .grid && loadThumbnails { Perf.time("rebuild.thumbnails") {
             thumbnails.forget(except: Set(windows.map(\.id)))
-            thumbnails.load(windows.map(\.id))
-        }
+            // On an update only capture windows that are new, so existing previews don't restart.
+            thumbnails.load(keepSelection ? windows.map(\.id).filter { thumbnails.images[$0] == nil } : windows.map(\.id))
+        } }
         all = items
         // One chip per desktop that has windows, in Mission Control order.
         let counts = Dictionary(grouping: windows.compactMap(\.spaceID), by: { $0 }).mapValues(\.count)
         let hereCount = windows.filter { $0.spaceID.map(currentSpaces.contains) ?? true }.count
-        chips = [ScopeChip(scope: .here, title: tr("This desktop", "Цей стіл"), count: hereCount, isCurrent: false),
+        chips = Perf.time("rebuild.chips") { [ScopeChip(scope: .here, title: tr("This desktop", "Цей стіл"), count: hereCount, isCurrent: false),
                  ScopeChip(scope: .all, title: tr("All desktops", "Усі столи"), count: windows.count, isCurrent: false)]
             + spaces.filter { counts[$0.id] != nil }.map {
                 ScopeChip(scope: .space($0.id), title: spaceName($0.id) ?? "?", count: counts[$0.id] ?? 0, isCurrent: $0.isCurrent)
-            }
-        refilter()
-        // Like ⌘Tab: the first row is what you are looking at, so start on the second one.
-        if let first = visible.first, case .window(let w) = first.kind,
-           w.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier, visible.count > 1 {
-            selection = 1
-        }
-        focusToken = UUID()
+            } }
+        Perf.time("rebuild.refilter") { refilter() }
+        if let keep, let i = visible.firstIndex(where: { $0.id == keep }) { selection = i }
     }
 
     /// Any window Focal knows, whatever desktop the switcher is showing.
@@ -443,39 +455,58 @@ final class SwitcherController: NSObject, NSWindowDelegate {
     private var flagsMonitors: [Any] = []
     /// Opened with ⌘Tab: letting go of ⌘ opens the selection, like the system switcher.
     private var commitOnCommandUp = false
+    /// ⌘Tab pressed, panel not on screen yet: a quick tap switches without ever showing it.
+    private var armed = false
+    private var pendingPresent: DispatchWorkItem?
+    /// How long ⌘ has to stay down before the panel appears; about what macOS waits.
+    private let presentDelay = 0.12
     var onNeedsPermission: () -> Void = {}
 
     init(model: SwitcherModel) {
         self.model = model
         super.init()
-        NotificationCenter.default.addObserver(forName: OffSpaceWindows.didFind, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshKeepingQuery() }
+        NotificationCenter.default.addObserver(forName: WindowCache.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cacheChanged() }
         }
     }
 
     var isShown: Bool { panel?.isVisible == true }
 
-    /// Adds windows found in the background without losing what the user typed or picked.
-    private func refreshKeepingQuery() {
-        guard isShown else { return }
-        let query = model.query, selectedID = model.selected?.id
-        model.reload()
-        model.query = query
-        if let selectedID, let i = model.visible.firstIndex(where: { $0.id == selectedID }) { model.selection = i }
+    /// A fresh window list arrived: update an open switcher without losing what the user typed or picked.
+    private func cacheChanged() {
+        if isShown || armed {
+            model.rebuild(keepSelection: true)
+        } else if !warmed, let panel {
+            // First real list: lay the hidden panel out with it once, so the first ⌘Tab
+            // doesn't do SwiftUI's first full layout (~60 ms) while you wait.
+            warmed = true
+            // No previews yet: they'd sit in memory until someone opens the switcher.
+            model.rebuild(keepSelection: false, loadThumbnails: false)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+        }
     }
+    private var warmed = false
 
     func toggle() { isShown ? hide() : show() }
 
-    /// ⌘Tab / ⌘⇧Tab: the first press opens the switcher, further presses move the selection.
+    /// ⌘Tab / ⌘⇧Tab: the first press picks the previous window, further presses move the selection.
+    /// The panel only appears if ⌘ is still held after a moment, like the system switcher.
     func cycle(backward: Bool) {
-        if isShown {
+        if isShown || armed {
             model.move(backward ? -1 : 1)
             return
         }
-        show()
-        guard isShown else { return }
+        guard AX.isTrusted else { onNeedsPermission(); return }
+        Perf.time("cycle.reload") { model.reload() }
         if backward { model.selection = max(0, model.visible.count - 1) }
+        armed = true
         commitOnCommandUp = true
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { if self?.armed == true { self?.present() } }
+        }
+        pendingPresent = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + presentDelay, execute: work)
         if flagsMonitors.isEmpty {
             let onFlags: (NSEvent) -> Void = { [weak self] e in
                 MainActor.assumeIsolated { if !e.modifierFlags.contains(.command) { self?.commandReleased() } }
@@ -490,7 +521,7 @@ final class SwitcherController: NSObject, NSWindowDelegate {
     }
 
     private func commandReleased() {
-        guard commitOnCommandUp, isShown else { return }
+        guard commitOnCommandUp, isShown || armed else { return }
         commitOnCommandUp = false
         if let s = model.selected { activate(s, flipPlacement: false) } else { hide() }
     }
@@ -498,14 +529,36 @@ final class SwitcherController: NSObject, NSWindowDelegate {
     func show() {
         commitOnCommandUp = false
         guard AX.isTrusted else { onNeedsPermission(); return }
-        model.reload()
-        let panel = self.panel ?? makePanel()
+        Perf.time("show.reload") { model.reload() }
+        present()
+    }
+
+    /// Builds the panel ahead of time, so the first ⌘Tab doesn't pay for creating it (~0.5 s).
+    func prepare() {
+        guard panel == nil else { return }
+        let p = makePanel()
+        panel = p
+        p.setContentSize(model.style.size)
+        p.contentView?.layoutSubtreeIfNeeded()
+        p.displayIfNeeded()
+    }
+
+    /// Puts the already filled panel on screen.
+    private func present() {
+        armed = false
+        pendingPresent?.cancel()
+        pendingPresent = nil
+        let panel = Perf.time("show.makePanel") { self.panel ?? makePanel() }
         self.panel = panel
-        panel.setContentSize(model.style.size)
+        // Resizing relays the whole SwiftUI list out; only do it when the style changed the size.
+        if panel.contentRect(forFrameRect: panel.frame).size != model.style.size {
+            Perf.time("show.setSize") { panel.setContentSize(model.style.size) }
+        }
         let screen = Screens.current.frame
         let size = panel.frame.size
         panel.setFrameOrigin(NSPoint(x: screen.midX - size.width / 2, y: screen.maxY - screen.height * 0.22 - size.height))
-        panel.makeKeyAndOrderFront(nil)
+        Perf.time("show.orderFront") { panel.makeKeyAndOrderFront(nil) }
+        if Perf.enabled { Perf.time("show.render") { panel.displayIfNeeded() } }
         if keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 MainActor.assumeIsolated { self?.handle(e) ?? e }
@@ -514,6 +567,9 @@ final class SwitcherController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        armed = false
+        pendingPresent?.cancel()
+        pendingPresent = nil
         panel?.orderOut(nil)
         if let m = keyMonitor { NSEvent.removeMonitor(m) }
         keyMonitor = nil
@@ -540,9 +596,13 @@ final class SwitcherController: NSObject, NSWindowDelegate {
         p.hasShadow = true
         p.hidesOnDeactivate = false
         p.delegate = self
-        p.contentView = NSHostingView(rootView: SwitcherView(model: model, thumbs: model.thumbnails) { [weak self] item in
+        let host = NSHostingView(rootView: SwitcherView(model: model, thumbs: model.thumbnails) { [weak self] item in
             self?.activate(item, flipPlacement: false)
         })
+        // Focal sets the panel size; letting SwiftUI resize the window to its content made every
+        // open undo that resize and lay the whole list out again (~20 ms).
+        host.sizingOptions = []
+        p.contentView = host
         return p
     }
 

@@ -92,7 +92,16 @@ final class ContextTracker: ObservableObject {
     }
 
     /// Drops windows that no longer exist and contexts that became empty.
+    private var lastPrune = Date.distantPast
+
+    /// Prunes at most every 2 s: the switcher calls this on every open and it rereads every window.
+    func pruneIfStale() {
+        guard Date().timeIntervalSince(lastPrune) > 2 else { return }
+        prune()
+    }
+
     func prune() {
+        lastPrune = Date()
         let alive = Set(Windows.cgWindows(onScreenOnly: false).map(\.id))
         history = history.compactMap { c in
             var c = c

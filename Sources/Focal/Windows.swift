@@ -20,6 +20,23 @@ struct WindowSnapshot: Codable, Hashable {
     var frame: CGRect
 }
 
+/// What the switcher shows about an app, read in the background. After a pause macOS answers these
+/// from LaunchServices again, which cost ~25 ms on the main thread at the moment ⌘Tab opened.
+struct AppInfo {
+    let app: NSRunningApplication
+    let name: String
+    let icon: NSImage?
+    /// The bundle's file name ("Visual Studio Code"), searchable as well as the display name.
+    let fileName: String
+
+    init(_ app: NSRunningApplication) {
+        self.app = app
+        name = app.localizedName ?? "?"
+        icon = app.icon
+        fileName = app.bundleURL?.deletingPathExtension().lastPathComponent ?? ""
+    }
+}
+
 /// A window the switcher can show.
 struct WindowItem {
     let id: CGWindowID
@@ -35,6 +52,7 @@ struct WindowItem {
     let element: AXUIElement?
     /// The desktop the window is on; nil when minimized or unknown.
     var spaceID: UInt64? = nil
+    var info: AppInfo? = nil
 }
 
 enum Windows {
@@ -111,10 +129,27 @@ enum Windows {
     /// For apps where the window server knows more windows than AX reports, the remaining ones come
     /// from OffSpaceWindows, which looks for them in the background (the switcher refreshes when it
     /// finds some).
-    static func items() -> [WindowItem] {
-        let zOrder = Dictionary(cgWindows(onScreenOnly: true).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let bigByPID = Dictionary(grouping: cgWindows(onScreenOnly: false).filter { $0.frame.width >= 250 && $0.frame.height >= 200 }, by: \.pid)
+    /// What `collect()` found, plus the stacking order that recency sorting falls back to.
+    struct WindowList {
         var items: [WindowItem] = []
+        var zOrder: [CGWindowID: Int] = [:]
+        /// Running apps with no window at all (the switcher offers "new window" for them).
+        var windowlessApps: [AppInfo] = []
+        var runningBundleURLs: Set<URL> = []
+    }
+
+    /// Collects and sorts in one go, on the calling (main) thread. The switcher uses WindowCache instead.
+    static func items() -> [WindowItem] {
+        MainActor.assumeIsolated { sorted(collect()) }
+    }
+
+    /// Every switchable window, unsorted. Safe off the main thread: it talks to the WindowServer and to
+    /// each app over Accessibility, which is what can take long when an app is busy.
+    static func collect() -> WindowList {
+        let zOrder = Perf.time("items.cgOnScreen") { Dictionary(cgWindows(onScreenOnly: true).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+        let bigByPID = Perf.time("items.cgAll") { Dictionary(grouping: cgWindows(onScreenOnly: false).filter { $0.frame.width >= 250 && $0.frame.height >= 200 }, by: \.pid) }
+        var items: [WindowItem] = []
+        Perf.time("items.axPerApp") {
         for app in windowOwningApps(bigByPID) {
             var els = AX.windows(app.processIdentifier)
             let known = Set(els.compactMap(AX.windowID))
@@ -133,9 +168,10 @@ enum Windows {
                     isOnScreen: zOrder[id] != nil, isFullScreen: AX.bool(el, "AXFullScreen") ?? false, element: el))
             }
         }
+        }
         // Windows on other desktops that Accessibility never reported: the WindowServer still knows
         // them and their desktop. A window with no desktop is minimized or a hidden helper, so skip it.
-        let spaceOf = Spaces.spaceIDs(for: bigByPID.values.flatMap { $0.map(\.id) })
+        let spaceOf = Perf.time("items.spaceIDs") { Spaces.spaceIDs(for: bigByPID.values.flatMap { $0.map(\.id) }) }
         let currentSpaces = Set(Spaces.all().filter(\.isCurrent).map(\.id))
         let listed = Set(items.map(\.id))
         let apps = Dictionary(windowOwningApps(bigByPID).map { ($0.processIdentifier, $0) }, uniquingKeysWith: { a, _ in a })
@@ -151,16 +187,33 @@ enum Windows {
                                         isFullScreen: false, element: nil))
             }
         }
-        items = items.map { var i = $0; i.spaceID = spaceOf[i.id]; return i }
-        OffSpaceWindows.shared.forget(exceptRunning: Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier)))
+        var infos: [pid_t: AppInfo] = [:]
+        func info(_ app: NSRunningApplication) -> AppInfo {
+            if let i = infos[app.processIdentifier] { return i }
+            let i = AppInfo(app)
+            infos[app.processIdentifier] = i
+            return i
+        }
+        items = items.map { var i = $0; i.spaceID = spaceOf[i.id]; i.info = info(i.app); return i }
+        let running = NSWorkspace.shared.runningApplications
+        OffSpaceWindows.shared.forget(exceptRunning: Set(running.map(\.processIdentifier)))
+        let withWindows = Set(items.map(\.pid))
+        return WindowList(items: items, zOrder: zOrder,
+                          windowlessApps: regularApps().filter { !withWindows.contains($0.processIdentifier) }.map(info),
+                          runningBundleURLs: Set(running.compactMap { $0.bundleURL?.standardizedFileURL }))
+    }
+
+    @MainActor
+    static func sorted(_ list: WindowList) -> [WindowItem] {
+        let zOrder = list.zOrder
         // Most recently focused first (like ⌘Tab); windows Focal has not seen focused yet follow
         // in screen stacking order, minimized ones last.
-        let used = MainActor.assumeIsolated { Recency.shared.lastFocused }
+        let used = Recency.shared.lastFocused
         func key(_ w: WindowItem) -> (Int, Double, Int, Int) {
             if let t = used[w.id] { return (0, -t.timeIntervalSinceReferenceDate, 0, 0) }
             return (1, 0, w.isMinimized ? 1 : 0, zOrder[w.id] ?? Int.max)
         }
-        return items.sorted { key($0) < key($1) }
+        return list.items.sorted { key($0) < key($1) }
     }
 
     /// Big windows of `pid` that the window server knows about but that are not on a visible Space.

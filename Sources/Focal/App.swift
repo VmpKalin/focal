@@ -34,6 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated { self?.applyCommandTab() }
         }
         contexts.start()
+        WindowCache.shared.start()
+        switcher.prepare()
         autoSummon.start()
         _ = InstalledApps.all() // warm the list before the first search
         if AX.isTrusted { _ = Windows.items() } // starts looking for windows on other Spaces
@@ -106,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             switch url.host {
             case "switcher": switcher.toggle()
+            case "cycle": switcher.cycle(backward: q.first { $0.name == "back" }?.value == "1") // a quick ⌘Tab tap
             case "back": goBack()
             case "forward": goForward()
             case "summon": Task { await Actions.summonFrontmost() }
@@ -113,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "layout": Task { await layouts.restore(at: (Int(q.first { $0.name == "n" }?.value ?? "") ?? 0) - 1) }
             case "settings": showSettings()
             case "dump": dump()
+            case "bench": bench(runs: Int(q.first { $0.name == "n" }?.value ?? "") ?? 15)
             case "pick":
                 if let id = q.first(where: { $0.name == "id" })?.value.flatMap(CGWindowID.init) {
                     switcher.pick(windowID: id, flip: q.first { $0.name == "flip" }?.value == "1")
@@ -136,6 +140,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             default: NSSound.beep()
             }
+        }
+    }
+
+    /// Times building the switcher list (what ⌘Tab waits for) → bench.json.
+    private func bench(runs: Int) {
+        Perf.reset()
+        Perf.enabled = true
+        for _ in 0..<runs { Perf.time("reload.TOTAL") { switcher.model.reload() } }
+        // The Accessibility walk over every app, now done off the main thread (timed here on it).
+        for _ in 0..<runs { Perf.time("collect (background)") { _ = Windows.collect() } }
+        // Opening the panel as ⌘Tab does, including drawing it (it flashes briefly).
+        for _ in 0..<3 {
+            Perf.time("show.TOTAL") { switcher.show() }
+            switcher.hide()
+        }
+        // Raising the frontmost window, the core of switching to a window.
+        if let app = NSWorkspace.shared.frontmostApplication,
+           let el = AX.element(AX.app(app.processIdentifier), kAXFocusedWindowAttribute) {
+            for _ in 0..<5 { Perf.time("activate.raise") { Actions.raise(el, pid: app.processIdentifier) } }
+        }
+        Perf.enabled = false
+        let out: [String: Any] = ["runs": runs, "windows": switcher.model.item(windowID: 0) == nil ? Windows.items().count : 0, "steps": Perf.report()]
+        if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: Prefs.supportDirectory.appendingPathComponent("bench.json"))
         }
     }
 
@@ -166,6 +194,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             "visible": Windows.visibleWindowIDs().map(\.id),
             "focusTrace": Spaces.lastFocusTrace,
+            "recencyTrace": Recency.shared.trace,
+            "recency": Recency.shared.lastFocused.sorted { $0.value > $1.value }.prefix(6)
+                .map { ["id": $0.key, "secondsAgo": (Date().timeIntervalSince($0.value) * 10).rounded() / 10] as [String: Any] },
             "switcherScopes": switcherScopesForDump(),
             "spaces": Spaces.all().map { ["id": $0.id, "number": $0.number, "current": $0.isCurrent, "fullScreen": $0.isFullScreen] as [String: Any] },
             "navIndex": contexts.navIndex ?? -1,

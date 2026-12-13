@@ -74,6 +74,19 @@ App Exposé, the Dock menu and the Accessibility API only report windows on the 
 **macOS check-up**
 - Shows Space rearranging, "switch to a Space with open windows", Stage Manager and per-display Spaces, with a one-click fix where it helps.
 
+## Performance
+
+Focal keeps the window list ready in the background, so ⌘Tab never waits on other apps:
+
+| | Before | Now |
+| --- | --- | --- |
+| ⌘Tab list ready (first press after a pause) | ~40 ms | ~4 ms |
+| Panel on screen, first open after launch | up to 920 ms | ~70 ms once, then ~25 ms after a pause, ~6 ms repeated |
+| Quick ⌘Tab tap | panel flashed | switches without showing the panel, like macOS |
+| Idle CPU | ~0.9 % (polling) | ~0.1 % (notifications only) |
+
+Accessibility calls into other apps never run on the main thread, so a busy app can't freeze the switcher. Measure it yourself with `open -g "focal://bench"` (results in `~/Library/Application Support/Focal/bench.json`).
+
 ## Keyboard
 
 | Key | Action |
